@@ -97,7 +97,7 @@ class AgentRun:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     latency_ms: int = 0
-    outcome: str = "pending"  # executed / blocked / fallback / error / skipped
+    outcome: str = "pending"  # executed / blocked / fallback / stale / superseded / dry_run / error / skipped
     fallback_reason: str = ""
     proposals: list[dict] = field(default_factory=list)
     rag_queries: list[dict] = field(default_factory=list)

@@ -444,6 +444,16 @@ def _get_latest_sensors(pond_id: str, device_id: str) -> Dict[str, float]:
     return {}
 
 
+def get_latest_sensors(pond_id: str, device_id: str = "") -> Dict[str, float]:
+    """决策层使用的实时快照查询（公开入口）
+
+    Agent 循环可能已运行数十秒，``context`` 里的 ``all_sensors`` 是循环开始时的
+    快照。决策层在派发动作前必须用这里的实时值做时效性判定，并与
+    ``execute_with_check`` 内部的安全校验共用同一份数据，否则二次校验等于没做。
+    """
+    return _get_latest_sensors(pond_id, device_id)
+
+
 def _save_pending_command(pond_id: str, device_id: str, action: str,
                           params: dict, reason: str, alert_type: str):
     """保存待确认的指令

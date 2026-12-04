@@ -4,6 +4,8 @@
   因为后者会自动执行工具，绕过「LLM 只提议、Guard 统一执行」的安全边界。
 - 任何异常、超时、超预算、无合法提议，一律降级到 FALLBACK_ACTIONS 规则兜底，
   且降级动作同样走 `execute_with_check()` 唯一出口。
+- 执行前用实时传感器重判决策时效：指标已恢复（stale）或已跌破紧急线
+  （superseded）时放弃执行，避免用数十秒前的快照误操作设备。
 - 这是系统唯一的决策链路；不存在可切换的旧链路。
 """
 
@@ -20,7 +22,7 @@ from app.agent.llm import assistant_message, get_backend, tool_message
 from app.agent.proposals import AgentRun, AgentState
 from app.agent.tools import TOOL_SPECS, execute_tool
 from app.core.config import settings
-from app.tools.executor import execute_with_check
+from app.tools.executor import execute_with_check, get_latest_sensors
 
 logger = logging.getLogger(__name__)
 
@@ -74,18 +76,79 @@ def _alert_context(alert: Any, context: dict) -> dict:
     }
 
 
+_DEVICE_ACTION_PREFIXES = ("start_", "stop_")
+
+
+def _staleness(alert: Any, action: str, sensors: dict | None) -> tuple[str, str] | None:
+    """判定决策是否已过期（TOCTOU）
+
+    Agent 循环可能已运行数十秒，`context` 里是循环开始时的快照；执行时刻水质
+    可能已经变化。这里用实时值做两级判定：
+
+    - ``superseded``：该指标已跌破紧急阈值，紧急规则已在数据接收路径上直接
+      处置，Agent 的动作不应再叠加
+    - ``stale``：该指标已回到正常范围，告警已自愈，动作不应再下发
+
+    只对设备动作（start_/stop_）生效：alert_human / no_action 过期后无害。
+    返回 (status, reason)，None 表示决策仍然有效。
+    """
+    if not action.startswith(_DEVICE_ACTION_PREFIXES):
+        return None
+
+    sensor_type = getattr(alert, "sensor_type", "") or ""
+    threshold = settings.ALERT_THRESHOLDS.get(sensor_type)
+    if not threshold or not sensors:
+        return None
+
+    current = sensors.get(sensor_type)
+    if not isinstance(current, (int, float)):
+        return None
+
+    limits = settings.EMERGENCY_THRESHOLDS
+    low = limits.get(f"{sensor_type}_min")
+    high = limits.get(f"{sensor_type}_max")
+    if (low is not None and current < low) or (high is not None and current > high):
+        return ("superseded",
+                f"{sensor_type} 已跌破紧急线（当前 {current}），由紧急规则接管")
+
+    if threshold["min"] <= current <= threshold["max"]:
+        return ("stale",
+                f"{sensor_type} 已回到正常范围（当前 {current}，"
+                f"阈值 {threshold['min']}~{threshold['max']}）")
+
+    return None
+
+
 def _execute(alert: Any, context: dict, body: dict) -> dict:
-    """所有动作的唯一出口：只能走 execute_with_check，不能走 execute()"""
+    """所有动作的唯一出口：只能走 execute_with_check，不能走 execute()
+
+    执行前必须用实时数据重判一次：循环可能已运行数十秒，context 中的
+    ``all_sensors`` 是循环开始时的快照，直接喂给执行器会让安全校验形同虚设。
+    """
+    pond_id = getattr(alert, "pond_id", "")
+    device_id = getattr(alert, "device_id", "")
+    action = body.get("action", "no_action")
+
+    # 实时值优先；查询失败时退回快照，避免安全规则因缺数据而 fail-open
+    realtime = get_latest_sensors(pond_id, device_id) or context.get("all_sensors") or None
+
+    stale = _staleness(alert, action, realtime)
+    if stale:
+        status, reason = stale
+        logger.warning("[Agent] 决策已过期，放弃执行 %s: %s | pond=%s",
+                       action, reason, pond_id)
+        return {"action": action, "status": status, "reason": reason}
+
     return execute_with_check(
-        pond_id=getattr(alert, "pond_id", ""),
-        device_id=getattr(alert, "device_id", ""),
+        pond_id=pond_id,
+        device_id=device_id,
         decision={
-            "action": body.get("action", "no_action"),
+            "action": action,
             "params": body.get("params", {}),
             "reason": body.get("reason", ""),
         },
         alert_type=getattr(alert, "alert_type", ""),
-        sensor_data=context.get("all_sensors") or None,
+        sensor_data=realtime,
     )
 
 
@@ -201,8 +264,9 @@ def run_agent(alert: Any, context: dict, *, execute: bool = True) -> AgentRun:
                 "blocked_by": result.get("blocked_by"),
                 "source": "agent",
             })
-            if result.get("status") == "blocked":
-                run.outcome = "blocked"
+            status = result.get("status")
+            if status in ("blocked", "stale", "superseded"):
+                run.outcome = status
                 break
         else:
             run.outcome = "executed"

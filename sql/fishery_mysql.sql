@@ -166,7 +166,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     prompt_tokens INT DEFAULT 0 COMMENT '输入 token',
     completion_tokens INT DEFAULT 0 COMMENT '输出 token',
     latency_ms INT DEFAULT 0 COMMENT '总耗时（毫秒）',
-    outcome VARCHAR(30) DEFAULT 'pending' COMMENT '结果：executed/blocked/fallback/error/dry_run（skipped 为历史值）',
+    outcome VARCHAR(30) DEFAULT 'pending' COMMENT '结果：executed/blocked/fallback/stale/superseded/error/dry_run（skipped 为历史值；stale=指标已恢复未执行，superseded=已跌破紧急线由紧急规则接管）',
     fallback_reason VARCHAR(255) COMMENT '降级原因',
     proposals JSON COMMENT 'Guard 前的原始动作提议',
     rag_queries JSON COMMENT '检索 query 与召回来源',

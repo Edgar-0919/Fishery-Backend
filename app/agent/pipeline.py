@@ -84,6 +84,13 @@ def _minimal_context(alert) -> dict:
 def _describe(run: AgentRun) -> str:
     if run.outcome == "fallback":
         return f"Agent 降级到规则兜底（{run.fallback_reason}）"
+    if run.outcome in ("stale", "superseded"):
+        detail = next(
+            (a.get("reason") for a in run.final_actions if a.get("reason")), ""
+        )
+        prefix = "紧急规则已接管" if run.outcome == "superseded" else "指标已恢复"
+        return (f"{prefix}，Agent 决策未执行"
+                + (f"：{detail}" if detail else ""))[:500]
     reasons = [p.get("reason", "") for p in run.proposals if p.get("reason")]
     return "；".join(reasons)[:500] or "Agent 已完成决策"
 

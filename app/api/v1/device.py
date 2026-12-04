@@ -19,6 +19,30 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# 指令类型的中文名称：接口 message 会直接展示在前端，不能回传英文原值
+_COMMAND_LABELS = {
+    "start_aerator": "启动增氧机",
+    "stop_aerator": "停止增氧机",
+    "start_pump": "启动水泵",
+    "stop_pump": "停止水泵",
+    "start_feeder": "启动投饵机",
+    "stop_feeder": "停止投饵机",
+    "alert_human": "转人工处理",
+    "no_action": "无动作",
+}
+
+
+def _command_label(command_type: str) -> str:
+    """把设备指令转成中文名称，未知指令回退为通用说法
+
+    Args:
+        command_type: 指令类型，如 start_aerator
+
+    Returns:
+        str: 中文指令名称
+    """
+    return _COMMAND_LABELS.get(command_type, "控制")
+
 
 @router.get("")
 def get_control_devices(pond_id: str = Query(None, description="鱼塘ID")):
@@ -84,7 +108,7 @@ def send_device_command(device_identifier: str, req: DeviceCommandRequest):
         if status == "executed":
             return {
                 "success": True,
-                "message": f"指令 {req.command_type} 已下发至 {device_identifier}",
+                "message": f"{_command_label(req.command_type)}指令已下发至 {device_identifier}",
             }
         if status == "skipped":
             # 设备已处于目标状态，对操作员来说是成功语义

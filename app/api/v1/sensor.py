@@ -49,7 +49,8 @@ def get_sensor_data(
     try:
         now = datetime.now()
         end_time = now.strftime('%Y-%m-%d %H:%M:%S')
-        start_time = (now.replace(second=0, microsecond=0) - timedelta(minutes=1)).strftime('%Y-%m-%d %H:%M:%S')
+        # 趋势图固定展示 20 个点：窗口放宽到 2 分钟并按时间倒序取最近 20 条
+        start_time = (now - timedelta(minutes=2)).strftime('%Y-%m-%d %H:%M:%S')
 
         conditions = ["ts >= %s", "ts <= %s"]
         params: list = [start_time, end_time]
@@ -65,13 +66,14 @@ def get_sensor_data(
             FROM fishery.sensor_data
             WHERE {' AND '.join(conditions)}
             ORDER BY ts DESC
+            LIMIT 20
         """
         result = execute_sql(sql, tuple(params))
         data_list = _rows_to_dicts(result, _SENSOR_COLUMNS)
         query_type = "recent_minute"
 
         if not data_list:
-            # 最近一分钟无数据时回退到最近 10 条
+            # 时间窗口内无数据时回退到最近 20 条
             query_type = "latest_records"
             conditions, params = [], []
             if pond_id:
@@ -87,7 +89,7 @@ def get_sensor_data(
                 FROM fishery.sensor_data
                 WHERE {where_clause}
                 ORDER BY ts DESC
-                LIMIT 10
+                LIMIT 20
             """
             result = execute_sql(sql, tuple(params) or None)
             data_list = _rows_to_dicts(result, _SENSOR_COLUMNS)

@@ -19,6 +19,3 @@ sentence-transformers>=2.7.0
 langchain-text-splitters>=0.3.0
 rank-bm25>=0.2.2
 jieba>=0.42.1
-
-# MCP Server：把只读查询工具暴露给外部客户端（python -m mcp_server）
-mcp>=2.0,<3

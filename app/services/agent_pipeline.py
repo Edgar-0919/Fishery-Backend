@@ -16,6 +16,7 @@
 """
 
 import logging
+import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 
@@ -30,9 +31,32 @@ _AGENT_EXECUTOR = ThreadPoolExecutor(
     thread_name_prefix="agent-loop",
 )
 
+# 同类告警的决策在途标记。数据接收每 5 秒一次，持续异常会在上一轮 Agent
+# 尚未结束时反复提交；重复决策只会在执行层被冷却期拦掉，纯属浪费 token。
+# 进程内状态，与「后端单进程部署」的约定一致（见 Dockerfile 注释）。
+_INFLIGHT: set[tuple[str, str, str]] = set()
+_INFLIGHT_LOCK = threading.Lock()
 
-def submit_decision_pipeline(alert) -> Future:
+
+def _alert_key(alert) -> tuple[str, str, str]:
+    return (
+        str(getattr(alert, "pond_id", "") or ""),
+        str(getattr(alert, "device_id", "") or ""),
+        str(getattr(alert, "alert_type", "") or ""),
+    )
+
+
+def _release(key: tuple[str, str, str]) -> None:
+    with _INFLIGHT_LOCK:
+        _INFLIGHT.discard(key)
+
+
+def submit_decision_pipeline(alert) -> Future | None:
     """把一次决策提交到线程池，立即返回不阻塞数据接收
+
+    同一 (pond_id, device_id, alert_type) 的决策仍在途时直接跳过并返回 None。
+    去重只挡「重复思考」，不挡「重新决策」：上一轮结束后若异常仍在，下一个
+    采样点会重新提交，不会导致告警长期无人处置。
 
     紧急规则分支在 data_processor 中，与此函数无关，
     因此这里的任何改动都不会影响「紧急规则绕过 LLM」这条硬防线。
@@ -41,11 +65,26 @@ def submit_decision_pipeline(alert) -> Future:
         alert: AlertEvent 告警事件
 
     Returns:
-        Future: 可用于观测执行结果
+        Future | None: 可用于观测执行结果；重复提交被跳过时为 None
     """
+    key = _alert_key(alert)
+    with _INFLIGHT_LOCK:
+        if key in _INFLIGHT:
+            logger.debug("[Agent] 同类告警决策在途，跳过重复提交: %s", key)
+            return None
+        _INFLIGHT.add(key)
+
     from app.agent.pipeline import agent_loop_pipeline
 
-    return _AGENT_EXECUTOR.submit(agent_loop_pipeline, alert)
+    try:
+        future = _AGENT_EXECUTOR.submit(agent_loop_pipeline, alert)
+    except Exception:
+        # 线程池已关闭等异常：必须释放标记，否则该类告警会被永久跳过
+        _release(key)
+        raise
+
+    future.add_done_callback(lambda _future, k=key: _release(k))
+    return future
 
 
 def shutdown_decision_executor(wait: bool = False) -> None:
